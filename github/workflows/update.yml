@@ -1,7 +1,7 @@
 name: Update Binance P2P Rates
 on:
   schedule:
-    - cron: '*/1 * * * *'
+    - cron: '*/5 * * * *'
   workflow_dispatch:
 permissions:
   contents: write
@@ -10,23 +10,27 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Fetch Binance P2P
-        run: |
-          python3 -c '
-          import urllib.request, json
-          url = ["https://p2p", "binance", "com/bapi/c2c/v2/friendly/c2c/adv/search"].join(".")
-          res = {"vf": 0, "ip": 0}
-          for k, m in [("vf", "VodafoneCash"), ("ip", "InstaPay")]:
-              try:
-                  req = urllib.request.Request(url, data=json.dumps({"fiat":"EGP","page":1,"rows":5,"tradeType":"BUY","asset":"USDT","payTypes":[m]}).encode(), headers={"Content-Type":"application/json","User-Agent":"Mozilla/5.0"})
-                  d = json.loads(urllib.request.urlopen(req, timeout=10).read().decode())
-                  if d.get("data"): res[k] = float(d["data"][0]["adv"]["price"])
-              except Exception: pass
-          open("rates.json", "w").write(json.dumps(res))
-          '
-      - name: Push rates.json
+      - name: Fetch Binance P2P Every 10s
         run: |
           git config user.name "bot"
           git config user.email "bot@https://github.com"
-          git add rates.json
-          git diff --quiet && git diff --staged --quiet || (git commit -m "update rates" && git push)
+          python3 -c '
+          import urllib.request, json, time, subprocess
+          url = ".".join(["https://p2p", "binance", "com/bapi/c2c/v2/friendly/c2c/adv/search"])
+          last_res = None
+          for _ in range(28):
+              res = {"vf": 0, "ip": 0}
+              for k, m in [("vf", "VodafoneCash"), ("ip", "InstaPay")]:
+                  try:
+                      req = urllib.request.Request(url, data=json.dumps({"fiat":"EGP","page":1,"rows":5,"tradeType":"BUY","asset":"USDT","payTypes":[m]}).encode(), headers={"Content-Type":"application/json","User-Agent":"Mozilla/5.0"})
+                      d = json.loads(urllib.request.urlopen(req, timeout=8).read().decode())
+                      if d.get("data"): res[k] = float(d["data"][0]["adv"]["price"])
+                  except Exception: pass
+              if res["vf"] > 0 and res != last_res:
+                  open("rates.json", "w").write(json.dumps(res))
+                  subprocess.run(["git", "add", "rates.json"])
+                  subprocess.run(["git", "commit", "-m", "update"], stdout=subprocess.DEVNULL)
+                  subprocess.run(["git", "push"], stdout=subprocess.DEVNULL)
+                  last_res = res.copy()
+              time.sleep(10)
+          '
