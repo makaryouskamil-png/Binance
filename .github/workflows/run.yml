@@ -5,31 +5,39 @@ on:
   workflow_dispatch:
 permissions:
   contents: write
+concurrency:
+  group: rates
 jobs:
   update:
     runs-on: ubuntu-latest
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
       - name: Fetch Binance P2P Every 10s
         run: |
           git config user.name "bot"
-          git config user.email "bot@local"
-          python3 -c '
+          git config user.email "bot@localhost"
+          cat > /tmp/sync.py <<'PY'
           import urllib.request, json, time, os
-          api = "https://" + "p2p.binance" + ".com/bapi/c2c/v2/friendly/c2c/adv/search"
-          last_res = None
+          API = "https://p2p.binance.com/bapi/c2c/v2/friendly/c2c/adv/search"
+          def lowest(method):
+              body = json.dumps({"fiat": "EGP", "asset": "USDT", "tradeType": "BUY", "payTypes": [method], "page": 1, "rows": 20}).encode()
+              req = urllib.request.Request(API, data=body, headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"})
+              ads = json.load(urllib.request.urlopen(req, timeout=8)).get("data") or []
+              # بدون الإعلانات الممولة
+              return min(float(a["adv"]["price"]) for a in ads if not a.get("privilegeType") and not a.get("privilegeDesc"))
+          last, pushed = None, 0
           for _ in range(28):
-              res = {"vf": 0, "ip": 0}
-              for k, m in [("vf", "VodafoneCash"), ("ip", "InstaPay")]:
-                  try:
-                      body = json.dumps({"fiat":"EGP","page":1,"rows":5,"tradeType":"BUY","asset":"USDT","payTypes":[m]}).encode()
-                      req = urllib.request.Request(api, data=body, headers={"Content-Type":"application/json","User-Agent":"Mozilla/5.0"})
-                      d = json.loads(urllib.request.urlopen(req, timeout=8).read().decode())
-                      if d.get("data"): res[k] = float(d["data"][0]["adv"]["price"])
-                  except Exception: pass
-              if res["vf"] > 0 and res != last_res:
-                  open("rates.json", "w").write(json.dumps(res))
-                  os.system("git add rates.json && git commit -m update && git push")
-                  last_res = res.copy()
+              try:
+                  res = {"vf": lowest("VodafoneCash"), "ip": lowest("InstaPay")}
+                  # نحفظ لو السعر اتغير، أو كل دقيقتين عشان وقت السحب يفضل حديث
+                  if res != last or time.time() - pushed >= 120:
+                      with open("rates.json", "w") as f:
+                          json.dump(dict(res, t=int(time.time())), f)
+                      if os.system("git add rates.json && git commit -qm update && git pull -q --rebase -X theirs && git push -q") == 0:
+                          last, pushed = res, time.time()
+              except Exception as e:
+                  print("error:", e)
               time.sleep(10)
-          '
+          PY
+          python3 /tmp/sync.py
